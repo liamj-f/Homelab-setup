@@ -64,7 +64,7 @@ jobs:
         id: meta
         uses: docker/metadata-action@v6
         with:
-          images: ghcr.io/liamj-f/oci-dynamic-ip-updater
+          images: ghcr.io/liamj-f/oci-ip-updater
           tags: |
             type=sha,prefix=sha-
             type=raw,value=latest

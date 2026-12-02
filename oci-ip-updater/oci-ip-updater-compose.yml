@@ -2,7 +2,7 @@ version: '3.8'
 
 services:
   oci-ip-updater:
-    image: ghcr.io/liamj-f/oci-dynamic-ip-updater:latest
+    image: ghcr.io/liamj-f/oci-ip-updater:latest
     container_name: oci-ip-updater
     restart: unless-stopped
     environment:

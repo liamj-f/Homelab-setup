@@ -1,2 +1,2 @@
-oci==2.192.0
+oci==2.193.0
 cryptography==50.0.2

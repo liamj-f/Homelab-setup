@@ -5,3 +5,7 @@ authelia/config/users_database.yml
 # Rendered pgAdmin config_local.py (contains the plaintext OIDC client secret
 # via envsubst at deploy time - see postgres/config_local_*.py.template)
 postgres/config_local.py
+
+# Rendered frp configs (contain FRP_AUTH_TOKEN / dashboard password via envsubst at deploy time)
+frp/frps.toml
+frp/frpc.toml

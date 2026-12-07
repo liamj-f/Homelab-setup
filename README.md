@@ -15,7 +15,7 @@ Those in brackets are not yet fully deployed/Tested
   - Pihole
   - Nginx Proxy Manager
   - Nebula-Sync
-  - Rathole-Client
+  - FRP-Client (frpc, always on)
 - (Nextcloud)
 - Postgres
 - PgAdmin
@@ -29,7 +29,7 @@ Those in brackets are not yet fully deployed/Tested
   - Pihole
   - Nginx Proxy Manager
   - Nebula-Sync
-  - Rathole-Client
+  - FRP-Client (frpc, always on)
 - Portainer
 - DuckDNS
 - (Homepage)
@@ -38,6 +38,7 @@ Those in brackets are not yet fully deployed/Tested
 - Portainer-Agent
 - Nginx Proxy Manager
 - Dovetrek-PWA
+- FRP-Server (frps, dashboard at proxy.oci.james-fagg.uk)
 - DuckDNS
 
 ## Final Architecture
@@ -66,7 +67,7 @@ classDef lan fill:#ffd6d6,stroke:#c92a2a,stroke-width:2px,color:#000
             ociddns("OCI Dynamic IP Updater") 
             dvtrk(Dovetrek-PWA)
             ociCertUp("OCI Certificate Updater")
-            nginx3(Nginx-Proxy-Manager) -->|*.14monarch.james-fagg.uk| rathole_s(Rathole Server)
+            nginx3(Nginx-Proxy-Manager) -->|*.14monarch.james-fagg.uk| frps(FRP Server)
             nginx3 -->|dovetrek.oci.james-fagg.uk| dvtrk
         end
 
@@ -88,13 +89,13 @@ classDef lan fill:#ffd6d6,stroke:#c92a2a,stroke-width:2px,color:#000
                 neb_s1(Nebula-Sync)
                 nginx1(Nginx-Proxy-Manager)
                 rsync1(RSync)
-                rathole_c1(Rathole Client)
+                frpc1(FRP Client)
             end
 
             portainer_s(Portainer Server)
             adminer(Adminer)
             duckdns(DuckDNS)
-            rathole_c1(Rathole Client) --> nginx1 --> portainer_s & pihole1 & adminer  
+            frpc1(FRP Client) --> nginx1 --> portainer_s & pihole1 & adminer  
         end
 
         subgraph e7270[E7270]
@@ -105,21 +106,21 @@ classDef lan fill:#ffd6d6,stroke:#c92a2a,stroke-width:2px,color:#000
                 neb_s2(Nebula-Sync)
                 nginx2(Nginx-Proxy-Manager)
                 rsync2(RSync)
-                rathole_c2(Rathole Client)
+                frpc2(FRP Client)
                 ka_c2(Keepalived Container)
             end
             portainer_a2(Portainer Agent)
             
             NxtCld(NextCloud)
             gramps(GrampsWeb)
-            rathole_c2(Rathole Client) -->  nginx2 --> NxtCld & gramps & pihole2
+            frpc2(FRP Client) -->  nginx2 --> NxtCld & gramps & pihole2
         end
 
     end
 
-    rathole_s ----> ka_vip
+    frpc1 & frpc2 ----> frps
+    frpc1 & frpc2 --> ka_vip
     portainer_a1 & portainer_a2 -.-> portainer_s
-    ka_vip -->  rathole_c2 & rathole_c1
     ka_c1 --- ka_c2
     pbdns --> lb
     duck_ns ~~~ duckdns -.->|14monarch.duckdns.org| duck_ns <-.-> ociddns

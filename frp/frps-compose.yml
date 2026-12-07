@@ -1,0 +1,24 @@
+services:
+  frps:
+    image: fatedier/frps:v0.68.0
+    container_name: frps
+    restart: unless-stopped
+    command: ["-c", "/etc/frp/frps.toml"]
+    ports:
+      # Control channel - frpc on rpi4-server/e7270-server dials in here.
+      # Only the home IP is allowed through the OCI security list/NSG (see
+      # LIST_ITEMS in .github/workflows/oci-ip-updater-deploy.yml).
+      - "7000:7000"
+      # Deliberately NOT published:
+      #   3000 - the tunnelled on-prem NPM :80. OCI NPM reaches it as
+      #          frps:3000 over nginx_network.
+      #   7500 - the dashboard. Only reachable via OCI NPM as
+      #          proxy.oci.james-fagg.uk, behind Authelia.
+    volumes:
+      - /opt/stacks/frp/frps.toml:/etc/frp/frps.toml:ro
+    networks:
+      - nginx_network
+
+networks:
+  nginx_network:
+    external: true

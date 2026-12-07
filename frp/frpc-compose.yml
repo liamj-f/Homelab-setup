@@ -1,0 +1,8 @@
+services:
+  frpc:
+    image: fatedier/frpc:v0.68.0
+    container_name: frpc
+    restart: unless-stopped
+    command: ["-c", "/etc/frp/frpc.toml"]
+    volumes:
+      - /opt/stacks/frp/frpc.toml:/etc/frp/frpc.toml:ro

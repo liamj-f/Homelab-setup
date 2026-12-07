@@ -18,7 +18,7 @@ flowchart TB
             fail3ban(Fail3Ban)
             oci-ddns(OCI Dynamic IP Updater)
             oci-cert-up(OCI Certificate Updater)
-            nginx3@{ img: "https://nginxproxymanager.com/icon.png", label: "Nginx-Proxy-Manager",pos: "b", consraint: "on"} --*.14monarch.james-fagg.uk--> rathole_s(Rathole Server)
+            nginx3@{ img: "https://nginxproxymanager.com/icon.png", label: "Nginx-Proxy-Manager",pos: "b", consraint: "on"} --*.14monarch.james-fagg.uk--> frps(FRP Server)
         end
             lb --> waf --> nginx3
             nginx3 --certbot--> oci-cert-up -->  ocicerts
@@ -37,7 +37,7 @@ flowchart TB
                 rsync1(RSync)
             end
             portainer_s@{ img: "https://gdm-catalog-fmapi-prod.imgix.net/ProductLogo/4e0a8fce-b626-4e46-b199-87c9333440ea.png", label: "Portainer Server",pos: "b",  constraint: "on"}
-            rathole_c1(Rathole Client)
+            frpc1(FRP Client)
             adminer(Adminer)
             duckdns(DuckDNS)
         end
@@ -51,17 +51,17 @@ flowchart TB
                 rsync2(RSync)
             end
             portainer_a2@{ img: "https://gdm-catalog-fmapi-prod.imgix.net/ProductLogo/4e0a8fce-b626-4e46-b199-87c9333440ea.png", label: "Portainer Agent",pos: "b", constraint: "on"}
-            rathole_c2(Rathole Client)
+            frpc2(FRP Client)
             NxtCld(NextCloud)
 
         end
 
     end
 
-    rathole_s ----> ka_vip
-    ka_vip --> rathole_c1 & rathole_c2
-    rathole_c1 --> nginx1
-    rathole_c2 --> nginx2
+    frpc1 & frpc2 ----> frps
+    frpc1 & frpc2 --> ka_vip
+    frpc1 --> nginx1
+    frpc2 --> nginx2
     pbdns --> lb
     duck_ns ~~~~ duckdns -.-> duck_ns -.-> oci-ddns --"whitelist"--> nsg
 

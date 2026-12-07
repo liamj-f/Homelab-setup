@@ -1,0 +1,28 @@
+serverAddr = "${FRP_SERVER_IP}"
+serverPort = 7000
+
+auth.method = "token"
+auth.token = "${FRP_AUTH_TOKEN}"
+
+transport.tls.enable = true
+
+# Keep retrying if frps is unreachable at startup instead of exiting.
+loginFailExit = false
+
+log.to = "console"
+log.level = "info"
+
+# Both on-prem nodes (rpi4-server and e7270-server) run frpc permanently and
+# register into the same load-balancing group on frps. Each forwards to the
+# keepalived VIP, so whichever node currently holds the VIP serves the
+# traffic. If a node dies, frps drops its connection and the other carries
+# on - no keepalived notify.sh start/stop juggling needed.
+[[proxies]]
+name = "onprem-npm-${FRP_CLIENT_NAME}"
+type = "tcp"
+localIP = "${KEEPALIVED_IP}"
+localPort = 80
+remotePort = 3000
+loadBalancer.group = "onprem-npm"
+# Reuses the auth token - only holders of it can join the group anyway.
+loadBalancer.groupKey = "${FRP_AUTH_TOKEN}"

@@ -190,6 +190,13 @@ jobs:
             proxy_set_header X-Original-Method $request_method;
             proxy_set_header X-Original-URL https://$host$request_uri;
             proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            # Never forward the client's Authorization header to Authelia:
+            # Authelia treats any "Authorization: Basic" as a login attempt
+            # against its own users and answers 401 with no redirect, so a
+            # backend with its own basic auth (e.g. the frps dashboard)
+            # ended up as an empty-Location 302. The backend still gets the
+            # header in location / below.
+            proxy_set_header Authorization "";
             proxy_set_header Content-Length "";
             proxy_set_header Connection "";
             proxy_pass_request_body off;

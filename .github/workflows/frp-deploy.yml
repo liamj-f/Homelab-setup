@@ -305,83 +305,22 @@ jobs:
 
           echo "API Response: $RESPONSE"
 
-      - name: Bring down VPN
-        if: always()
-        run: |
-          sudo wg-quick down wg0
-          sudo wg show
-
-  # One-off rathole -> frp cutover for proxy hosts that already exist on OCI
-  # NPM: anything still forwarding to rathole-server (or whose Authelia
-  # auth_request goes via rathole-server:3000) is repointed at frps:3000.
-  # Idempotent - a no-op once nothing references rathole-server any more,
-  # and can be deleted after that.
-  migrate_oci_proxy_hosts:
-    needs: deploy
-    runs-on: ubuntu-latest
-    concurrency:
-      group: homelab-deployments
-      cancel-in-progress: false
-      queue: max
-    steps:
-      - name: Install WireGuard
-        run: |
-          sudo apt-get install -y wireguard || (sudo apt-get update && sudo apt-get install -y wireguard)
-
-      - name: Write WireGuard config
-        run: |
-          sudo install -d -m 700 /etc/wireguard
-          sudo tee /etc/wireguard/wg0.conf > /dev/null << EOF
-          [Interface]
-          PrivateKey = ${{ secrets.WG_PRIVATE_KEY }}
-          Address = 192.168.2.2/30
-          DNS = ${{ vars.Keepalived_IP }}
-          MTU = 1250
-
-          [Peer]
-          PublicKey = ${{ secrets.WG_PUBLIC_KEY }}
-          PresharedKey = ${{ secrets.WG_PRESHARED_KEY }}
-          AllowedIPs = 192.168.0.0/24, ${{ vars.IP_LJFCLOUD_ARM }}/32
-          Endpoint = ${{ vars.WG_ENDPOINT }}:51820
-          PersistentKeepalive = 25
-          EOF
-          sudo chmod 600 /etc/wireguard/wg0.conf
-
-      - name: Bring up VPN
-        run: |
-          for i in $(seq 1 5); do
-            if sudo wg-quick up wg0; then break; fi
-            if [ $i -eq 5 ]; then echo "WireGuard failed after 5 attempts"; exit 1; fi
-            sudo ip link delete dev wg0 2>/dev/null || true
-            sleep 10
-          done
-          sudo wg show
-
-      - name: Repoint rathole-server proxy hosts at frps
-        run: |
-          NPM="http://${{ vars.IP_LJFCLOUD_ARM }}:81/api"
-          TOKEN=$(curl --retry 3 --retry-delay 5 --retry-all-errors -s -X POST "$NPM/tokens" \
-            -H "Content-Type: application/json" \
-            -d "$(jq -n --arg i '${{ vars.NGINX_EMAIL }}' --arg s '${{ secrets.APP_PASSWORD }}' '{identity:$i, secret:$s}')" \
-            | jq -r '.token // empty')
-          if [ -z "$TOKEN" ]; then echo "::error::Could not authenticate to OCI NPM"; exit 1; fi
-
-          HOSTS=$(curl --retry 3 --retry-delay 5 --retry-all-errors -s "$NPM/nginx/proxy-hosts" -H "Authorization: Bearer $TOKEN")
-
-          echo "$HOSTS" | jq -c '.[] | select(.forward_host == "rathole-server" or ((.advanced_config // "") | contains("rathole-server")))' | \
-          while read -r host; do
-            id=$(echo "$host" | jq -r '.id')
-            names=$(echo "$host" | jq -r '.domain_names | join(",")')
-            BODY=$(echo "$host" | jq -c '{
-              forward_host: (if .forward_host == "rathole-server" then "frps" else .forward_host end),
-              advanced_config: ((.advanced_config // "") | gsub("rathole-server"; "frps"))
-            }')
-            echo "Migrating proxy host $id ($names)"
-            curl --retry 3 --retry-delay 5 --retry-all-errors -s -X PUT "$NPM/nginx/proxy-hosts/$id" \
-              -H "Authorization: Bearer $TOKEN" \
-              -H "Content-Type: application/json" \
-              -d "$BODY" | jq -r '"  -> forward_host=\(.forward_host // "error")"'
-          done
+      # frps/frpc only read their .toml at startup, and Portainer won't
+      # recreate the container when only the bind-mounted config changed
+      # (e.g. a rotated FRP_AUTH_TOKEN / FRP_DASHBOARD_PASSWORD) - restart
+      # explicitly so the freshly rendered config is always picked up.
+      - name: Restart frp container to load new config
+        if: ${{ steps.get_stack_id.outputs.stack_id != '0' }}
+        uses: appleboy/ssh-action@v1.2.5
+        with:
+          host: ${{ steps.node_config.outputs.ssh_host }}
+          username: ${{ steps.node_config.outputs.ssh_user }}
+          key: ${{ steps.node_config.outputs.ssh_key }}
+          script: |
+            name=${{ matrix.host_machine == 'ljfcloud-arm' && 'frps' || 'frpc' }}
+            docker restart "$name"
+            sleep 5
+            docker logs --tail 20 "$name"
 
       - name: Bring down VPN
         if: always()
@@ -389,11 +328,12 @@ jobs:
           sudo wg-quick down wg0
           sudo wg show
 
+  
   # Dashboard: proxy.oci.james-fagg.uk -> frps:7500 on ljfcloud-arm's NPM,
   # behind Authelia (frp's dashboard has no OIDC, so its own basic-auth
   # login still follows).
   proxy_setup_oci:
-    needs: migrate_oci_proxy_hosts
+    needs: deploy
     uses: ./.github/workflows/proxy_config_oci.yml
     secrets: inherit
     with:

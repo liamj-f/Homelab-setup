@@ -331,41 +331,50 @@ def main():
         log(f"ERROR: Failed to initialise OCI clients: {exc}")
         return
 
-    # Per-host state: None means "not yet resolved / not yet pushed to OCI"
-    host_ip_map = {host: None for host in unique_hosts}
+    # Each configured target tracks the IPs it last applied successfully, so a
+    # failure in one target is retried on its own without re-running (and
+    # churning rules in) the targets that already succeeded.
+    targets = {}
+    if SECURITY_LIST_ID:
+        targets["Security list"] = lambda changed, old, new: update_security_list(vcn_client, parsed_items, changed, new)
+    if NSG_ID:
+        targets["NSG"] = lambda changed, old, new: update_nsg(vcn_client, parsed_items, changed, new)
+    if WAF_ALLOWLIST_ID:
+        # WAF gets the full old and new maps so it can manage the complete IP set
+        targets["WAF allowlist"] = lambda changed, old, new: update_waf_allowlist(waf_client, old, new)
+
+    # Per-target, per-host state: None means "not yet pushed to this target"
+    applied = {name: {host: None for host in unique_hosts} for name in targets}
 
     while True:
         try:
             # Resolve every host (static IPs pass through unchanged)
             newly_resolved = {host: resolve_host(host) for host in unique_hosts}
 
-            # Hosts whose IP has changed (including first-time resolution)
-            changed_hosts = [
-                host for host in unique_hosts
-                if newly_resolved[host] is not None
-                and newly_resolved[host] != host_ip_map[host]
-            ]
+            any_changes = False
+            for name, update_fn in targets.items():
+                target_map = applied[name]
 
-            if changed_hosts:
+                # Hosts whose IP differs from what this target last applied
+                changed_hosts = [
+                    host for host in unique_hosts
+                    if newly_resolved[host] is not None
+                    and newly_resolved[host] != target_map[host]
+                ]
+                if not changed_hosts:
+                    continue
+
+                any_changes = True
                 for host in changed_hosts:
-                    log(f"IP change: {host}  {host_ip_map[host]} -> {newly_resolved[host]}")
+                    log(f"{name}: IP change {host}  {target_map[host]} -> {newly_resolved[host]}")
 
-                security_list_ok = update_security_list(vcn_client, parsed_items, changed_hosts, newly_resolved)
-                nsg_ok = update_nsg(vcn_client, parsed_items, changed_hosts, newly_resolved)
-                # Pass the full old and new maps so WAF can manage the complete IP set
-                waf_ok = update_waf_allowlist(waf_client, host_ip_map, newly_resolved)
-
-                # Only persist new IPs if every configured target was updated
-                # successfully. Otherwise leave host_ip_map as-is so the failed
-                # target(s) are retried (all update functions are idempotent) on
-                # the next loop iteration instead of being silently skipped forever.
-                if security_list_ok and nsg_ok and waf_ok:
+                if update_fn(changed_hosts, target_map, newly_resolved):
                     for host in changed_hosts:
-                        host_ip_map[host] = newly_resolved[host]
+                        target_map[host] = newly_resolved[host]
                 else:
-                    log("WARNING: One or more updates failed; will retry affected hosts next cycle")
+                    log(f"WARNING: {name} update failed; will retry next cycle")
 
-            else:
+            if not any_changes:
                 status = ', '.join(
                     f"{h}={newly_resolved[h] or 'unresolved'}" for h in unique_hosts
                 )

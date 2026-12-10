@@ -426,7 +426,7 @@ jobs:
       domain: ${{ inputs.domain || 'nginx.14monarch.james-fagg.uk' }}
       extra_domain_prefixes: 'nginx1,nginx2'
       # nginx1/nginx2 are the on-prem NPM instances (rpi4/e7270), always
-      # reached over the rathole tunnel - this pipeline has no host_machine
+      # reached over the frp tunnel - this pipeline has no host_machine
       # input of its own, so 'rpi4-server' here is just an on-prem sentinel.
       host_machine: 'rpi4-server'
 

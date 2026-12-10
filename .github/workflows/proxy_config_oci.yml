@@ -18,7 +18,7 @@ on:
         required: true
         type: string
       host_machine:
-        description: 'The host_machine the parent pipeline actually deploys this service to (rpi4-server, e7270-server, ljfcloud-arm, ...). Used only to auto-select the forward target when forward_host is not supplied: rpi4-server/e7270-server (on-prem, reached over the rathole tunnel) route via rathole-server:3000 - anything else needs forward_host/forward_port supplied explicitly.'
+        description: 'The host_machine the parent pipeline actually deploys this service to (rpi4-server, e7270-server, ljfcloud-arm, ...). Used only to auto-select the forward target when forward_host is not supplied: rpi4-server/e7270-server (on-prem, reached over the frp tunnel) route via frps:3000 - anything else needs forward_host/forward_port supplied explicitly.'
         required: false
         type: string
         default: ''
@@ -28,12 +28,12 @@ on:
         type: string
         default: ''
       forward_host:
-        description: 'Explicit forward host - the container name from that service''s own compose file. Leave empty to auto-select "rathole-server" from `host_machine` instead.'
+        description: 'Explicit forward host - the container name from that service''s own compose file. Leave empty to auto-select "frps" from `host_machine` instead.'
         required: false
         type: string
         default: ''
       forward_port:
-        description: 'Forward port. Leave empty/0 to auto-select 3000 alongside the rathole-server default.'
+        description: 'Forward port. Leave empty/0 to auto-select 3000 alongside the frps default.'
         required: false
         type: number
         default: 0
@@ -76,11 +76,11 @@ jobs:
           if [ -z "$forward_host" ]; then
             case "${{ inputs.host_machine }}" in
               rpi4-server|e7270-server)
-                forward_host="rathole-server"
+                forward_host="frps"
                 forward_port="3000"
                 ;;
               *)
-                echo "::error::forward_host (and forward_port) must be supplied explicitly when host_machine is '${{ inputs.host_machine }}' (only rpi4-server/e7270-server auto-route via rathole-server)"
+                echo "::error::forward_host (and forward_port) must be supplied explicitly when host_machine is '${{ inputs.host_machine }}' (only rpi4-server/e7270-server auto-route via frps)"
                 exit 1
                 ;;
             esac
@@ -173,7 +173,7 @@ jobs:
             fi
 
       # This NPM instance (ljfcloud-arm) has no LAN route to rpi4 - it has to
-      # go back through the rathole tunnel to reach Authelia, the same path
+      # go back through the frp tunnel to reach Authelia, the same path
       # every other OCI-tunneled service already uses, with the Host header
       # overridden so on-prem NPM's own host-based routing lands on Authelia.
       - name: Build Authelia advanced_config
@@ -185,11 +185,18 @@ jobs:
             ADVANCED_CONFIG=$(cat <<'EOF'
           location /internal/authelia/authz {
             internal;
-            proxy_pass http://rathole-server:3000/api/authz/auth-request;
+            proxy_pass http://frps:3000/api/authz/auth-request;
             proxy_set_header Host auth.14monarch.james-fagg.uk;
             proxy_set_header X-Original-Method $request_method;
             proxy_set_header X-Original-URL https://$host$request_uri;
             proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            # Never forward the client's Authorization header to Authelia:
+            # Authelia treats any "Authorization: Basic" as a login attempt
+            # against its own users and answers 401 with no redirect, so a
+            # backend with its own basic auth (e.g. the frps dashboard)
+            # ended up as an empty-Location 302. The backend still gets the
+            # header in location / below.
+            proxy_set_header Authorization "";
             proxy_set_header Content-Length "";
             proxy_set_header Connection "";
             proxy_pass_request_body off;

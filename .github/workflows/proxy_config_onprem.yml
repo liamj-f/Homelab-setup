@@ -3,7 +3,7 @@ name: Ensure On-Prem Proxy Host
 # Shared by every *-deploy.yml pipeline's on-prem leg. Runs once per on-prem
 # NPM instance (rpi4-server AND e7270-server, matrixed) so both nodes carry
 # an identical proxy host for `domain` - necessary because keepalived can
-# float the active node at any time, and OCI's rathole tunnel always lands
+# float the active node at any time, and OCI's frp tunnel always lands
 # on whichever on-prem NPM instance is reachable.
 #
 # forward_host for that shared proxy host is resolved from `app_host_machine`
@@ -40,7 +40,7 @@ on:
         type: string
         default: ''
       protect_with_authelia:
-        description: 'Wire an Authelia forward-auth (auth_request) block into this proxy host (and any mesh_prefix ones). Authelia is reached directly by IP here (no rathole hop needed on-prem). Ignored if `advanced_config` is set.'
+        description: 'Wire an Authelia forward-auth (auth_request) block into this proxy host (and any mesh_prefix ones). Authelia is reached directly by IP here (no frp hop needed on-prem). Ignored if `advanced_config` is set.'
         required: false
         type: boolean
         default: false
@@ -173,7 +173,7 @@ jobs:
             fi
 
       # Reached directly by IP:port here - unlike the OCI leg, there's no
-      # rathole hop needed since this NPM instance is already on-prem, on
+      # frp hop needed since this NPM instance is already on-prem, on
       # the same LAN as Authelia.
       - name: Build Authelia advanced_config
         id: authelia_config
@@ -188,6 +188,13 @@ jobs:
             proxy_set_header X-Original-Method $request_method;
             proxy_set_header X-Original-URL https://$host$request_uri;
             proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            # Never forward the client's Authorization header to Authelia:
+            # Authelia treats any "Authorization: Basic" as a login attempt
+            # against its own users and answers 401 with no redirect, so a
+            # backend with its own basic auth (e.g. the frps dashboard)
+            # ended up as an empty-Location 302. The backend still gets the
+            # header in location / below.
+            proxy_set_header Authorization "";
             proxy_set_header Content-Length "";
             proxy_set_header Connection "";
             proxy_pass_request_body off;

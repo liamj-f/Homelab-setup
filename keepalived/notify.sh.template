@@ -65,13 +65,14 @@ case $STATE in
 #    docker_action start nginx-proxy-manager
 #    docker_action start rsync
     docker_action start nebula-sync
-    docker_action start rathole-client
+    # frpc is NOT managed here - it runs permanently on both nodes and
+    # forwards to the VIP, so the tunnel follows the VIP on its own.
     # Stop containers on the other node via SSH
     ssh -o StrictHostKeyChecking=no \
         -o UserKnownHostsFile=/dev/null \
         -i /etc/keepalived/ssh_key \
         ${SSH_USER}@${SECONDARY_IP} \
-        "docker stop nebula-sync rathole-client" || true
+        "docker stop nebula-sync" || true
     ;;
   "BACKUP"|"FAULT")
     sleep 5
@@ -84,7 +85,6 @@ case $STATE in
 #    docker_action stop rsync
     docker_action stop nebula-sync
 #    docker_action stop nginx-proxy-manager
-    docker_action stop rathole-client
     pihole_set_dhcp false
     ;;
   *)

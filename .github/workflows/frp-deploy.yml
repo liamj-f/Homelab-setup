@@ -1,0 +1,344 @@
+name: Redeploy FRP via Portainer GitOps
+# Fast Reverse Proxy tunnel: frps on ljfcloud-arm, frpc on both on-prem
+# keepalived nodes (rpi4-server, e7270-server). Both frpc instances stay
+# connected permanently in one frps load-balancing group and forward to the
+# keepalived VIP, so the tunnel always lands on whichever node holds it.
+#
+# Secrets: FRP_AUTH_TOKEN, FRP_DASHBOARD_PASSWORD (dashboard user is vars.APP_USER)
+on:
+  push:
+    branches:
+      - main
+      - '**'
+      - '!dependabot/**'
+    paths:
+      - 'frp/**'
+      - '.github/workflows/frp-deploy.yml'
+  workflow_dispatch:
+    inputs:
+      domain:
+        required: false
+        type: string
+        default: 'proxy.oci.james-fagg.uk'
+      stack_name:
+        required: false
+        type: string
+        default: 'frp'
+  workflow_call:
+    inputs:
+      domain:
+        required: false
+        type: string
+        default: 'proxy.oci.james-fagg.uk'
+      stack_name:
+        required: false
+        type: string
+        default: 'frp'
+
+env:
+  domain: ${{ inputs.domain || 'proxy.oci.james-fagg.uk' }}
+  stack_name: ${{ inputs.stack_name || 'frp' }}
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    concurrency:
+      group: homelab-deployments
+      cancel-in-progress: false
+      queue: max
+    strategy:
+      max-parallel: 1
+      matrix:
+        # Server first so the clients have something to connect to (they
+        # retry regardless - loginFailExit = false).
+        host_machine: [ljfcloud-arm, rpi4-server, e7270-server]
+    env:
+      host_machine: ${{ matrix.host_machine }}
+    steps:
+
+      - name: Checkout repo
+        uses: actions/checkout@v7
+
+      - name: Install WireGuard
+        run: |
+          sudo apt-get install -y wireguard || (sudo apt-get update && sudo apt-get install -y wireguard)
+
+      - name: Set node config
+        id: node_config
+        run: |
+          if [ "${{ matrix.host_machine }}" = "rpi4-server" ]; then
+            echo "ssh_host=${{ vars.RPI4_IP }}" >> $GITHUB_OUTPUT
+            echo "ssh_user=${{ vars.RPI4_USER }}" >> $GITHUB_OUTPUT
+            echo "frp_client_name=rpi4" >> $GITHUB_OUTPUT
+            echo "frp_file=${{ env.stack_name }}/frpc.toml.template" >> $GITHUB_OUTPUT
+            echo "frp_compose=${{ env.stack_name }}/frpc-compose.yml" >> $GITHUB_OUTPUT
+            echo "ssh_key<<EOF_KEY" >> $GITHUB_OUTPUT
+            echo "${{ secrets.SSH_KEY_RPI4 }}" >> $GITHUB_OUTPUT
+            echo "EOF_KEY" >> $GITHUB_OUTPUT
+          elif [ "${{ matrix.host_machine }}" = "e7270-server" ]; then
+            echo "ssh_host=${{ vars.E7270_IP }}" >> $GITHUB_OUTPUT
+            echo "ssh_user=${{ vars.E7270_USER }}" >> $GITHUB_OUTPUT
+            echo "frp_client_name=e7270" >> $GITHUB_OUTPUT
+            echo "frp_file=${{ env.stack_name }}/frpc.toml.template" >> $GITHUB_OUTPUT
+            echo "frp_compose=${{ env.stack_name }}/frpc-compose.yml" >> $GITHUB_OUTPUT
+            echo "ssh_key<<EOF_KEY" >> $GITHUB_OUTPUT
+            echo "${{ secrets.SSH_KEY_E7270 }}" >> $GITHUB_OUTPUT
+            echo "EOF_KEY" >> $GITHUB_OUTPUT
+          elif [ "${{ matrix.host_machine }}" = "ljfcloud-arm" ]; then
+            echo "ssh_host=${{ vars.IP_LJFCLOUD_ARM }}" >> $GITHUB_OUTPUT
+            echo "ssh_user=${{ vars.LJFCLOUD_USER }}" >> $GITHUB_OUTPUT
+            echo "frp_client_name=" >> $GITHUB_OUTPUT
+            echo "frp_file=${{ env.stack_name }}/frps.toml.template" >> $GITHUB_OUTPUT
+            echo "frp_compose=${{ env.stack_name }}/frps-compose.yml" >> $GITHUB_OUTPUT
+            echo "ssh_key<<EOF_KEY" >> $GITHUB_OUTPUT
+            echo "${{ secrets.SSH_KEY_LJFCLOUD_ARM }}" >> $GITHUB_OUTPUT
+            echo "EOF_KEY" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Write WireGuard config
+        run: |
+          sudo install -d -m 700 /etc/wireguard
+          sudo tee /etc/wireguard/wg0.conf > /dev/null << EOF
+          [Interface]
+          PrivateKey = ${{ secrets.WG_PRIVATE_KEY }}
+          Address = 192.168.2.2/30
+          DNS = ${{ vars.Keepalived_IP }}
+          MTU = 1250
+
+          [Peer]
+          PublicKey = ${{ secrets.WG_PUBLIC_KEY }}
+          PresharedKey = ${{ secrets.WG_PRESHARED_KEY }}
+          AllowedIPs = 192.168.0.0/24, ${{ vars.IP_LJFCLOUD_ARM }}/32
+          Endpoint = ${{ vars.WG_ENDPOINT }}:51820
+          PersistentKeepalive = 25
+          EOF
+          sudo chmod 600 /etc/wireguard/wg0.conf
+
+      - name: Render FRP config
+        id: render_frp
+        env:
+          FRP_AUTH_TOKEN: ${{ secrets.FRP_AUTH_TOKEN }}
+          FRP_DASHBOARD_USER: ${{ vars.APP_USER }}
+          FRP_DASHBOARD_PASSWORD: ${{ secrets.APP_PASSWORD }}
+          FRP_SERVER_IP: ${{ vars.IP_LJFCLOUD_ARM }}
+          FRP_CLIENT_NAME: ${{ steps.node_config.outputs.frp_client_name }}
+          KEEPALIVED_IP: ${{ vars.KEEPALIVED_IP }}
+        run: |
+          if [ -z "$FRP_AUTH_TOKEN" ] || [ -z "$FRP_DASHBOARD_PASSWORD" ]; then
+            echo "::error::FRP_AUTH_TOKEN and FRP_DASHBOARD_PASSWORD secrets must both be set"
+            exit 1
+          fi
+
+          frp_file="${{ steps.node_config.outputs.frp_file }}"
+          rendered_file="${frp_file%.template}"
+          # Explicit variable list so nothing else in the template is touched.
+          envsubst '${FRP_AUTH_TOKEN} ${FRP_DASHBOARD_USER} ${FRP_DASHBOARD_PASSWORD} ${FRP_SERVER_IP} ${FRP_CLIENT_NAME} ${KEEPALIVED_IP}' \
+            < "$frp_file" > "$rendered_file"
+
+          echo "rendered_file=$rendered_file" >> $GITHUB_OUTPUT
+
+      - name: Bring up VPN
+        run: |
+          for i in $(seq 1 5); do
+            echo "Attempt $i/5: bringing up WireGuard..."
+            if sudo wg-quick up wg0; then
+              echo "WireGuard up successfully"
+              break
+            fi
+            if [ $i -eq 5 ]; then
+              echo "WireGuard failed after 5 attempts"
+              exit 1
+            fi
+            echo "Failed, waiting 10s before retry..."
+            sudo ip link delete dev wg0 2>/dev/null || true
+            sleep 10
+          done
+          sudo wg show
+
+      - name: Make frp directory
+        uses: appleboy/ssh-action@v1.2.5
+        with:
+            host: ${{ steps.node_config.outputs.ssh_host }}
+            username: ${{ steps.node_config.outputs.ssh_user }}
+            key: ${{ steps.node_config.outputs.ssh_key }}
+            script: |
+              sudo mkdir -p /opt/stacks/${{ env.stack_name }}
+              sudo chown -R ${{ steps.node_config.outputs.ssh_user }}:${{ steps.node_config.outputs.ssh_user }} /opt/stacks/${{ env.stack_name }}
+
+      - name: Copy config to directory
+        uses: appleboy/scp-action@v1.0.0
+        with:
+          host: ${{ steps.node_config.outputs.ssh_host }}
+          username: ${{ steps.node_config.outputs.ssh_user }}
+          key: ${{ steps.node_config.outputs.ssh_key }}
+          source: ${{ steps.render_frp.outputs.rendered_file }}
+          target: /opt/stacks/${{ env.stack_name }}
+          strip_components: 1
+          overwrite: true
+          rm: true
+
+      - name: Restrict config permissions
+        uses: appleboy/ssh-action@v1.2.5
+        with:
+            host: ${{ steps.node_config.outputs.ssh_host }}
+            username: ${{ steps.node_config.outputs.ssh_user }}
+            key: ${{ steps.node_config.outputs.ssh_key }}
+            script: |
+              # Contains the auth token - the container reads it as root,
+              # so nothing else on the host needs access.
+              chmod 600 /opt/stacks/${{ env.stack_name }}/*.toml
+              chmod 750 /opt/stacks/${{ env.stack_name }}
+
+      - name: Authenticate to Portainer
+        id: auth
+        run: |
+          RESPONSE=$(curl --retry 3 --retry-delay 5 --retry-all-errors -s -X POST "http://${{ vars.RPI4_IP }}:83/api/auth" \
+            -H "Content-Type: application/json" \
+            -d '{
+                 "Username":"${{ vars.APP_USER }}",
+                 "Password":"${{ secrets.APP_PASSWORD }}"
+                 }')
+          TOKEN=$(echo "$RESPONSE" | jq -r '.jwt')
+          echo "token=$TOKEN" >> $GITHUB_OUTPUT
+
+      - name: Get Portainer EndpointId
+        id: endpoint
+        run: |
+          echo "Looking for endpoint with name: $host_machine"
+          RESPONSE=$(curl -s -X GET "http://${{ vars.RPI4_IP }}:83/api/endpoints" \
+            -H "Authorization: Bearer ${{ steps.auth.outputs.token }}")
+          ENDPOINT_ID=$(echo "$RESPONSE" | jq -r --arg host_machine "$host_machine" '.[] | select(.Name==$host_machine) | .Id')
+          echo "endpoint_id=$ENDPOINT_ID" >> $GITHUB_OUTPUT
+
+      - name: Get Stack ID (if exists)
+        id: get_stack_id
+        run: |
+          STACKS=$(curl --fail -s -X GET "http://${{ vars.RPI4_IP }}:83/api/stacks" \
+          -H "Authorization: Bearer ${{ steps.auth.outputs.token }}" || echo "[]")
+
+          # Filter by both Name AND EndpointId
+          STACK_ID=$(echo "$STACKS" | jq -r \
+            --arg name "${{ env.stack_name }}" \
+            --argjson endpoint_id "${{ steps.endpoint.outputs.endpoint_id }}" \
+            '.[] | select(.Name==$name and .EndpointId==$endpoint_id) | .Id')
+
+          if [ -z "$STACK_ID" ] || [ "$STACK_ID" = "null" ]; then
+            echo "Stack not found for this endpoint."
+            echo "stack_id=0" >> $GITHUB_OUTPUT
+          else
+            echo "Stack found with ID: $STACK_ID"
+            echo "stack_id=$STACK_ID" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Get stack webhook token
+        if: ${{ steps.get_stack_id.outputs.stack_id != '0' }}
+        id: get_webhook
+        run: |
+          WEBHOOK_TOKEN=$(curl -s \
+            --max-time 10 \
+            -H "Authorization: Bearer ${{ steps.auth.outputs.token }}" \
+            "http://${{ vars.RPI4_IP }}:83/api/stacks/${{ steps.get_stack_id.outputs.stack_id }}?endpointId=${{ steps.endpoint.outputs.endpoint_id }}" \
+            | jq -r '.AutoUpdate.Webhook')
+
+          echo "webhook_token=$WEBHOOK_TOKEN" >> $GITHUB_OUTPUT
+
+      - name: Generate UUID
+        if: ${{ steps.get_stack_id.outputs.stack_id == '0' }}
+        id: uuid
+        run: |
+          echo "uuid=$(uuidgen)" >> $GITHUB_OUTPUT
+
+      - name: Create Stack from GitHub
+        if: ${{ steps.get_stack_id.outputs.stack_id == '0' }}
+        run: |
+          PAYLOAD=$(jq -n \
+            --arg name "${{ env.stack_name }}" \
+            --arg ref "${{ github.ref }}" \
+            --arg compose "${{ steps.node_config.outputs.frp_compose }}" \
+            --arg webhook "${{ steps.uuid.outputs.uuid }}" \
+            '{
+              Name: $name,
+              RepositoryURL: "https://github.com/liamj-f/homelab-setup",
+              RepositoryReferenceName: $ref,
+              ComposeFile: $compose,
+              RepositoryAuthentication: false,
+              AutoUpdate: {
+                forcePullImage: true,
+                forceUpdate: true,
+                Webhook: $webhook
+              },
+              Env: [],
+              Prune: true,
+              StackFileVersion: "3"
+            }')
+
+          echo "Creating stack from GitHub..."
+          RESPONSE=$(curl --retry 3 --retry-delay 5 --retry-all-errors -s -S -X POST "http://${{ vars.RPI4_IP }}:83/api/stacks/create/standalone/repository?endpointId=${{ steps.endpoint.outputs.endpoint_id }}" \
+            -H "Authorization: Bearer ${{ steps.auth.outputs.token }}" \
+            -H "Content-Type: application/json" \
+            -d "$PAYLOAD")
+
+          echo "API Response: $RESPONSE"
+
+      - name: Redeploy existing Stack
+        if: ${{ steps.get_stack_id.outputs.stack_id != '0' }}
+        run: |
+          PAYLOAD=$(jq -n \
+            --arg ref "${{ github.ref }}" \
+            --arg webhook "${{ steps.get_webhook.outputs.webhook_token }}" \
+            '{
+              AutoUpdate: {
+                forcePullImage: true,
+                forceUpdate: true,
+                Webhook: $webhook
+              },
+              PullImage: true,
+              RepositoryReferenceName: $ref,
+              repositoryAuthentication: false,
+              Env: [],
+              Prune: true
+            }')
+
+          RESPONSE=$(curl -s -i --max-time 300 -X PUT "http://${{ vars.RPI4_IP }}:83/api/stacks/${{ steps.get_stack_id.outputs.stack_id }}/git/redeploy?endpointId=${{ steps.endpoint.outputs.endpoint_id }}" \
+            -H "Authorization: Bearer ${{ steps.auth.outputs.token }}" \
+            -H "Content-Type: application/json" \
+            -d "$PAYLOAD")
+
+          echo "API Response: $RESPONSE"
+
+      # frps/frpc only read their .toml at startup, and Portainer won't
+      # recreate the container when only the bind-mounted config changed
+      # (e.g. a rotated FRP_AUTH_TOKEN / FRP_DASHBOARD_PASSWORD) - restart
+      # explicitly so the freshly rendered config is always picked up.
+      - name: Restart frp container to load new config
+        if: ${{ steps.get_stack_id.outputs.stack_id != '0' }}
+        uses: appleboy/ssh-action@v1.2.5
+        with:
+          host: ${{ steps.node_config.outputs.ssh_host }}
+          username: ${{ steps.node_config.outputs.ssh_user }}
+          key: ${{ steps.node_config.outputs.ssh_key }}
+          script: |
+            name=${{ matrix.host_machine == 'ljfcloud-arm' && 'frps' || 'frpc' }}
+            docker restart "$name"
+            sleep 5
+            docker logs --tail 20 "$name"
+
+      - name: Bring down VPN
+        if: always()
+        run: |
+          sudo wg-quick down wg0
+          sudo wg show
+
+  
+  # Dashboard: proxy.oci.james-fagg.uk -> frps:7500 on ljfcloud-arm's NPM,
+  # behind Authelia (frp's dashboard has no OIDC, so its own basic-auth
+  # login still follows).
+  proxy_setup_oci:
+    needs: deploy
+    uses: ./.github/workflows/proxy_config_oci.yml
+    secrets: inherit
+    with:
+      domain: ${{ inputs.domain || 'proxy.oci.james-fagg.uk' }}
+      host_machine: 'ljfcloud-arm'
+      forward_host: 'frps'
+      forward_port: 7500
+      protect_with_authelia: true

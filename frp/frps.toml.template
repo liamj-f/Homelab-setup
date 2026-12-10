@@ -1,0 +1,23 @@
+bindAddr = "0.0.0.0"
+bindPort = 7000
+
+auth.method = "token"
+auth.token = "${FRP_AUTH_TOKEN}"
+
+# frpc uses TLS by default since v0.50 - refuse any client that doesn't.
+transport.tls.force = true
+
+# Only the on-prem NPM tunnel may claim a remote port.
+allowPorts = [
+  { single = 3000 }
+]
+
+# Dashboard. frp has no OIDC/SSO for the dashboard, so it keeps its own
+# basic-auth login, sitting behind Authelia forward-auth on OCI NPM.
+webServer.addr = "0.0.0.0"
+webServer.port = 7500
+webServer.user = "${FRP_DASHBOARD_USER}"
+webServer.password = "${FRP_DASHBOARD_PASSWORD}"
+
+log.to = "console"
+log.level = "info"

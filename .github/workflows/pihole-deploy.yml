@@ -735,6 +735,6 @@ jobs:
       extra_domain_prefixes: 'pihole1,pihole2'
       # deploy's matrix runs Pihole on both rpi4-server and e7270-server
       # (whichever is DHCP-active) - either way it's on-prem, reached over
-      # the rathole tunnel, so which literal is used here doesn't matter.
+      # the frp tunnel, so which literal is used here doesn't matter.
       host_machine: 'rpi4-server'
       protect_with_authelia: true

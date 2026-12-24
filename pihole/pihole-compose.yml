@@ -2,7 +2,7 @@ version: "3.9"
 
 services:
   pihole:
-    image: pihole/pihole:2026.11.0
+    image: pihole/pihole:2026.12.0
     container_name: pihole
     hostname: ${HOSTNAME}
     restart: unless-stopped
@@ -42,7 +42,7 @@ services:
   # can't share the host network without clashing with Pi-hole on port 53.
   # Instead it's published on loopback only and Pi-hole targets 127.0.0.1#5335.
   unbound:
-    image: klutchell/unbound:v1.26.2
+    image: klutchell/unbound:v1.26.3
     container_name: unbound
     restart: unless-stopped
     healthcheck:
